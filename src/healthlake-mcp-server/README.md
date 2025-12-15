@@ -20,6 +20,7 @@ A Model Context Protocol (MCP) server for AWS HealthLake FHIR operations. Provid
   - [Other MCP Clients](#other-mcp-clients)
 - [Read-Only Mode](#read-only-mode)
 - [Tool Filtering](#tool-filtering)
+- [Datastore Filtering](#datastore-filtering)
 - [Available Tools](#available-tools)
   - [Datastore Management](#datastore-management)
   - [FHIR Resource Operations (CRUD)](#fhir-resource-operations-crud)
@@ -137,6 +138,7 @@ python -m awslabs.healthlake_mcp_server.http_server --host 127.0.0.1 --port 3000
 | `--stateless` | `false` | - | Disable session tracking between requests |
 | `--allowed-origins` | `` | `MCP_ALLOWED_ORIGINS` | Comma-separated list of allowed origins for CORS |
 | `--allowed-tools` | `` | `MCP_ALLOWED_TOOLS` | Comma-separated list of tools to expose |
+| `--allowed-datastores` | `` | `MCP_ALLOWED_DATASTORES` | Comma-separated list of datastore IDs to allow |
 
 ### HTTP Endpoints
 
@@ -378,6 +380,50 @@ MCP_ALLOWED_TOOLS="read_fhir_resource,search_fhir_resources" \
 
 # Datastore discovery + read
 --allowed-tools "list_datastores,read_fhir_resource"
+```
+
+[↑ Back to Table of Contents](#table-of-contents)
+
+## Datastore Filtering
+
+You can restrict access to specific HealthLake datastores using `--allowed-datastores`. This is useful for:
+
+- **Multi-tenancy**: Limit each client to their own datastore(s)
+- **Environment isolation**: Restrict access to production vs. development datastores
+- **Security**: Ensure clients can only access authorized datastores
+
+### Usage
+
+```bash
+# Allow access to specific datastores only
+python -m awslabs.healthlake_mcp_server.http_server \
+  --allowed-datastores "abc123def456789012345678901234,xyz789abc123456789012345678901234"
+
+# Via environment variable
+MCP_ALLOWED_DATASTORES="datastore-id-1,datastore-id-2" \
+  python -m awslabs.healthlake_mcp_server.http_server
+```
+
+### Behavior
+
+When `--allowed-datastores` is configured:
+
+| Operation | Behavior |
+|-----------|----------|
+| `list_datastores` | Only returns allowed datastores |
+| `get_datastore_details` | Returns error if datastore not in allowed list |
+| All FHIR operations | Returns `access_denied` error if datastore not allowed |
+| MCP Resources | Only shows allowed datastores |
+
+### Combined with Tool Filtering
+
+You can combine datastore and tool filtering for fine-grained access control:
+
+```bash
+# Read-only access to a specific datastore
+python -m awslabs.healthlake_mcp_server.http_server \
+  --allowed-datastores "my-production-datastore-id" \
+  --allowed-tools "read_fhir_resource,search_fhir_resources"
 ```
 
 [↑ Back to Table of Contents](#table-of-contents)

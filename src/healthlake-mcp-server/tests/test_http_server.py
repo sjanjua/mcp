@@ -39,6 +39,7 @@ class TestParseArgs:
             assert args.stateless is False
             assert args.allowed_origins == ''
             assert args.allowed_tools == ''
+            assert args.allowed_datastores == ''
 
     def test_parse_args_readonly_flag(self):
         """Test parsing --readonly flag."""
@@ -161,7 +162,9 @@ class TestCreateApp:
         app = create_app()
 
         assert app is not None
-        mock_create_server.assert_called_once_with(read_only=False, allowed_tools=None)
+        mock_create_server.assert_called_once_with(
+            read_only=False, allowed_tools=None, allowed_datastores=None
+        )
         mock_session_manager.assert_called_once()
 
     @patch('awslabs.healthlake_mcp_server.http_server.create_healthlake_server')
@@ -174,7 +177,9 @@ class TestCreateApp:
         app = create_app(read_only=True)
 
         assert app is not None
-        mock_create_server.assert_called_once_with(read_only=True, allowed_tools=None)
+        mock_create_server.assert_called_once_with(
+            read_only=True, allowed_tools=None, allowed_datastores=None
+        )
 
     @patch('awslabs.healthlake_mcp_server.http_server.create_healthlake_server')
     @patch('awslabs.healthlake_mcp_server.http_server.StreamableHTTPSessionManager')
@@ -200,7 +205,24 @@ class TestCreateApp:
         app = create_app(allowed_tools=allowed)
 
         assert app is not None
-        mock_create_server.assert_called_once_with(read_only=False, allowed_tools=allowed)
+        mock_create_server.assert_called_once_with(
+            read_only=False, allowed_tools=allowed, allowed_datastores=None
+        )
+
+    @patch('awslabs.healthlake_mcp_server.http_server.create_healthlake_server')
+    @patch('awslabs.healthlake_mcp_server.http_server.StreamableHTTPSessionManager')
+    def test_create_app_allowed_datastores(self, mock_session_manager, mock_create_server):
+        """Test creating app with allowed datastores."""
+        mock_server = Mock()
+        mock_create_server.return_value = mock_server
+
+        allowed_ds = {'datastore1', 'datastore2'}
+        app = create_app(allowed_datastores=allowed_ds)
+
+        assert app is not None
+        mock_create_server.assert_called_once_with(
+            read_only=False, allowed_tools=None, allowed_datastores=allowed_ds
+        )
 
     @patch('awslabs.healthlake_mcp_server.http_server.create_healthlake_server')
     @patch('awslabs.healthlake_mcp_server.http_server.StreamableHTTPSessionManager')
@@ -314,6 +336,7 @@ class TestMainFunction:
         mock_args.stateless = False
         mock_args.allowed_origins = ''
         mock_args.allowed_tools = ''
+        mock_args.allowed_datastores = ''
         mock_parse_args.return_value = mock_args
 
         mock_app = Mock()
@@ -322,7 +345,11 @@ class TestMainFunction:
         main()
 
         mock_create_app.assert_called_once_with(
-            read_only=False, stateless=False, allowed_origins=None, allowed_tools=None
+            read_only=False,
+            stateless=False,
+            allowed_origins=None,
+            allowed_tools=None,
+            allowed_datastores=None,
         )
         mock_uvicorn_run.assert_called_once()
 
@@ -340,6 +367,7 @@ class TestMainFunction:
         mock_args.stateless = False
         mock_args.allowed_origins = ''
         mock_args.allowed_tools = 'read_fhir_resource,search_fhir_resources'
+        mock_args.allowed_datastores = ''
         mock_parse_args.return_value = mock_args
 
         mock_app = Mock()
@@ -364,6 +392,7 @@ class TestMainFunction:
         mock_args.stateless = False
         mock_args.allowed_origins = 'https://example.com,https://trusted.com'
         mock_args.allowed_tools = ''
+        mock_args.allowed_datastores = ''
         mock_parse_args.return_value = mock_args
 
         mock_app = Mock()
@@ -373,6 +402,31 @@ class TestMainFunction:
 
         call_kwargs = mock_create_app.call_args.kwargs
         assert call_kwargs['allowed_origins'] == ['https://example.com', 'https://trusted.com']
+
+    @patch('uvicorn.run')
+    @patch('awslabs.healthlake_mcp_server.http_server.create_app')
+    @patch('awslabs.healthlake_mcp_server.http_server.parse_args')
+    def test_main_with_allowed_datastores(self, mock_parse_args, mock_create_app, mock_uvicorn_run):
+        """Test main function with allowed datastores."""
+        from awslabs.healthlake_mcp_server.http_server import main
+
+        mock_args = Mock()
+        mock_args.host = '0.0.0.0'
+        mock_args.port = 8080
+        mock_args.readonly = False
+        mock_args.stateless = False
+        mock_args.allowed_origins = ''
+        mock_args.allowed_tools = ''
+        mock_args.allowed_datastores = 'datastore1,datastore2'
+        mock_parse_args.return_value = mock_args
+
+        mock_app = Mock()
+        mock_create_app.return_value = mock_app
+
+        main()
+
+        call_kwargs = mock_create_app.call_args.kwargs
+        assert call_kwargs['allowed_datastores'] == {'datastore1', 'datastore2'}
 
     @patch('uvicorn.run')
     @patch('awslabs.healthlake_mcp_server.http_server.create_app')
@@ -388,6 +442,7 @@ class TestMainFunction:
         mock_args.stateless = False
         mock_args.allowed_origins = ''
         mock_args.allowed_tools = 'invalid_tool_name'
+        mock_args.allowed_datastores = ''
         mock_parse_args.return_value = mock_args
 
         with pytest.raises(SystemExit) as exc_info:

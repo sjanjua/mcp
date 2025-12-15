@@ -22,7 +22,7 @@ import os
 import sys
 
 # Local imports
-from .server import create_healthlake_server
+from .server import ALL_TOOLS, READ_ONLY_TOOLS, create_healthlake_server
 
 # Third-party imports
 from loguru import logger
@@ -57,8 +57,14 @@ async def main() -> None:
         # Log server mode
         if args.readonly:
             logger.info('Server started in READ-ONLY mode - mutating operations disabled')
+            exposed_tools = READ_ONLY_TOOLS
         else:
             logger.info('Server started in FULL ACCESS mode')
+            exposed_tools = ALL_TOOLS
+
+        # Log exposed tools and datastores
+        logger.info(f'Exposed tools ({len(exposed_tools)}): {", ".join(sorted(exposed_tools))}')
+        logger.info('Exposed datastores: all')
 
         # Run the server using stdio transport
         async with stdio_server() as (read_stream, write_stream):

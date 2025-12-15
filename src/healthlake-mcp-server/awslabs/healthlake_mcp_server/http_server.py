@@ -40,7 +40,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .server import ALL_TOOLS, create_healthlake_server
+from .server import ALL_TOOLS, READ_ONLY_TOOLS, create_healthlake_server
 
 
 class MCPASGIApp:
@@ -101,6 +101,12 @@ def parse_args():
         default=os.getenv('MCP_ALLOWED_TOOLS', ''),
         help=f'Comma-separated list of tools to expose. Available: {", ".join(sorted(ALL_TOOLS))}',
     )
+    parser.add_argument(
+        '--allowed-datastores',
+        type=str,
+        default=os.getenv('MCP_ALLOWED_DATASTORES', ''),
+        help='Comma-separated list of datastore IDs to allow access to',
+    )
     return parser.parse_args()
 
 
@@ -109,6 +115,7 @@ def create_app(
     stateless: bool = False,
     allowed_origins: list[str] | None = None,
     allowed_tools: set[str] | None = None,
+    allowed_datastores: set[str] | None = None,
 ) -> Starlette:
     """Create the Starlette application with Streamable HTTP transport.
 
@@ -119,12 +126,18 @@ def create_app(
                         If None or empty, origin validation is disabled.
         allowed_tools: Set of specific tool names to expose.
                       If provided, only these tools will be available.
+        allowed_datastores: Set of datastore IDs to allow access to.
+                           If provided, only these datastores can be accessed.
 
     Returns:
         Configured Starlette application
     """
     # Create the MCP server
-    mcp_server = create_healthlake_server(read_only=read_only, allowed_tools=allowed_tools)
+    mcp_server = create_healthlake_server(
+        read_only=read_only,
+        allowed_tools=allowed_tools,
+        allowed_datastores=allowed_datastores,
+    )
 
     # Configure transport security settings for Origin validation
     # Per spec: "Servers MUST validate the Origin header on all incoming connections
@@ -207,7 +220,11 @@ def main():
             logger.error(f'Available tools: {sorted(ALL_TOOLS)}')
             sys.exit(1)
         allowed_tools = tools
-        logger.info(f'Allowed tools: {sorted(allowed_tools)}')
+
+    # Parse allowed datastores
+    allowed_datastores = None
+    if args.allowed_datastores:
+        allowed_datastores = {d.strip() for d in args.allowed_datastores.split(',') if d.strip()}
 
     # Security warning per spec
     if args.host == '0.0.0.0' and not allowed_origins:
@@ -220,10 +237,25 @@ def main():
     logger.info(f'Starting HealthLake MCP Server (Streamable HTTP) on {args.host}:{args.port}')
     logger.info(f'MCP endpoint: http://{args.host}:{args.port}/mcp')
 
+    # Log server mode
     if args.readonly:
         logger.info('Server running in READ-ONLY mode')
-    elif not allowed_tools:
+    else:
         logger.info('Server running in FULL ACCESS mode')
+
+    # Log exposed tools
+    if allowed_tools:
+        logger.info(f'Allowed tools ({len(allowed_tools)}): {", ".join(sorted(allowed_tools))}')
+    else:
+        # Show all tools based on mode
+        exposed_tools = READ_ONLY_TOOLS if args.readonly else ALL_TOOLS
+        logger.info(f'Exposed tools ({len(exposed_tools)}): {", ".join(sorted(exposed_tools))}')
+
+    # Log exposed datastores
+    if allowed_datastores:
+        logger.info(f'Allowed datastores ({len(allowed_datastores)}): {", ".join(sorted(allowed_datastores))}')
+    else:
+        logger.info('Exposed datastores: all')
 
     if args.stateless:
         logger.info('Server running in STATELESS mode')
@@ -233,6 +265,7 @@ def main():
         stateless=args.stateless,
         allowed_origins=allowed_origins,
         allowed_tools=allowed_tools,
+        allowed_datastores=allowed_datastores,
     )
 
     uvicorn.run(

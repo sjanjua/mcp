@@ -110,6 +110,12 @@ def create_success_response(data: Any) -> List[TextContent]:
     return [TextContent(type='text', text=json.dumps(data, indent=2, cls=DateTimeEncoder))]
 
 
+class DatastoreAccessError(Exception):
+    """Error raised when access to a datastore is not allowed."""
+
+    pass
+
+
 class ToolHandler:
     """Handles tool dispatch and execution."""
 
@@ -118,8 +124,9 @@ class ToolHandler:
         healthlake_client: HealthLakeClient,
         read_only: bool = False,
         allowed_tools: set[str] | None = None,
+        allowed_datastores: set[str] | None = None,
     ):
-        """Initialize tool handler with HealthLake client and tool filtering.
+        """Initialize tool handler with HealthLake client and filtering options.
 
         Args:
             healthlake_client: The HealthLake client for AWS operations
@@ -127,10 +134,14 @@ class ToolHandler:
             allowed_tools: Optional set of specific tool names to allow.
                           If provided, only these tools will be available.
                           Takes precedence over read_only.
+            allowed_datastores: Optional set of datastore IDs to allow access to.
+                               If provided, only these datastores can be accessed.
+                               Other datastores will be hidden and blocked.
         """
         self.client = healthlake_client
         self.read_only = read_only
         self.allowed_tools = allowed_tools
+        self.allowed_datastores = allowed_datastores
 
         # Define all possible handlers
         all_handlers = {
@@ -155,6 +166,21 @@ class ToolHandler:
         else:
             self.handlers = all_handlers
 
+    def _validate_datastore_access(self, datastore_id: str) -> None:
+        """Validate that access to the specified datastore is allowed.
+
+        Args:
+            datastore_id: The datastore ID to validate
+
+        Raises:
+            DatastoreAccessError: If the datastore is not in the allowed list
+        """
+        if self.allowed_datastores and datastore_id not in self.allowed_datastores:
+            raise DatastoreAccessError(
+                f'Access to datastore {datastore_id} is not allowed. '
+                f'Allowed datastores: {sorted(self.allowed_datastores)}'
+            )
+
     async def handle_tool(self, name: str, arguments: Dict[str, Any]) -> List[TextContent]:
         """Dispatch tool call to appropriate handler with read-only safety check."""
         if name not in self.handlers:
@@ -169,10 +195,20 @@ class ToolHandler:
 
     async def _handle_list_datastores(self, args: Dict[str, Any]) -> Dict[str, Any]:
         filter_obj = DatastoreFilter(**args)
-        return await self.client.list_datastores(filter_status=filter_obj.status)
+        result = await self.client.list_datastores(filter_status=filter_obj.status)
+
+        # Filter datastores if allowed_datastores is set
+        if self.allowed_datastores and 'DatastorePropertiesList' in result:
+            result['DatastorePropertiesList'] = [
+                ds for ds in result['DatastorePropertiesList']
+                if ds.get('DatastoreId') in self.allowed_datastores
+            ]
+
+        return result
 
     async def _handle_get_datastore(self, args: Dict[str, Any]) -> Dict[str, Any]:
         datastore_id = validate_datastore_id(args['datastore_id'])
+        self._validate_datastore_access(datastore_id)
 
         return await self.client.get_datastore_details(datastore_id=datastore_id)
 
@@ -181,6 +217,7 @@ class ToolHandler:
             raise ValueError('Create operation not allowed in read-only mode')
 
         request = CreateResourceRequest(**args)
+        self._validate_datastore_access(request.datastore_id)
 
         return await self.client.create_resource(
             datastore_id=request.datastore_id,
@@ -190,6 +227,7 @@ class ToolHandler:
 
     async def _handle_read(self, args: Dict[str, Any]) -> Dict[str, Any]:
         datastore_id = validate_datastore_id(args['datastore_id'])
+        self._validate_datastore_access(datastore_id)
 
         return await self.client.read_resource(
             datastore_id=datastore_id,
@@ -202,6 +240,7 @@ class ToolHandler:
             raise ValueError('Update operation not allowed in read-only mode')
 
         request = UpdateResourceRequest(**args)
+        self._validate_datastore_access(request.datastore_id)
 
         return await self.client.update_resource(
             datastore_id=request.datastore_id,
@@ -215,6 +254,7 @@ class ToolHandler:
             raise ValueError('Delete operation not allowed in read-only mode')
 
         datastore_id = validate_datastore_id(args['datastore_id'])
+        self._validate_datastore_access(datastore_id)
 
         return await self.client.delete_resource(
             datastore_id=datastore_id,
@@ -224,6 +264,7 @@ class ToolHandler:
 
     async def _handle_search(self, args: Dict[str, Any]) -> Dict[str, Any]:
         datastore_id = validate_datastore_id(args['datastore_id'])
+        self._validate_datastore_access(datastore_id)
 
         count = args.get('count', 100)
         if count < 1 or count > MAX_SEARCH_COUNT:
@@ -242,6 +283,7 @@ class ToolHandler:
 
     async def _handle_patient_everything(self, args: Dict[str, Any]) -> Dict[str, Any]:
         datastore_id = validate_datastore_id(args['datastore_id'])
+        self._validate_datastore_access(datastore_id)
 
         count = args.get('count', 100)
         if count < 1 or count > MAX_SEARCH_COUNT:
@@ -261,6 +303,7 @@ class ToolHandler:
             raise ValueError('Import job operation not allowed in read-only mode')
 
         request = ImportJobConfig(**args)
+        self._validate_datastore_access(request.datastore_id)
 
         return await self.client.start_import_job(
             datastore_id=request.datastore_id,
@@ -275,6 +318,7 @@ class ToolHandler:
             raise ValueError('Export job operation not allowed in read-only mode')
 
         request = ExportJobConfig(**args)
+        self._validate_datastore_access(request.datastore_id)
 
         return await self.client.start_export_job(
             datastore_id=request.datastore_id,
@@ -285,6 +329,7 @@ class ToolHandler:
 
     async def _handle_list_jobs(self, args: Dict[str, Any]) -> Dict[str, Any]:
         datastore_id = validate_datastore_id(args['datastore_id'])
+        self._validate_datastore_access(datastore_id)
 
         filter_obj = JobFilter(job_status=args.get('job_status'), job_type=args.get('job_type'))
 
@@ -298,6 +343,7 @@ class ToolHandler:
 def create_healthlake_server(
     read_only: bool = False,
     allowed_tools: set[str] | None = None,
+    allowed_datastores: set[str] | None = None,
 ) -> Server:
     """Create and configure the HealthLake MCP server.
 
@@ -306,13 +352,20 @@ def create_healthlake_server(
         allowed_tools: Optional set of specific tool names to allow.
                       If provided, only these tools will be available.
                       Takes precedence over read_only.
+        allowed_datastores: Optional set of datastore IDs to allow access to.
+                           If provided, only these datastores can be accessed.
 
     Returns:
         Configured MCP Server instance
     """
     server = Server('healthlake-mcp-server')
     healthlake_client = HealthLakeClient()
-    tool_handler = ToolHandler(healthlake_client, read_only=read_only, allowed_tools=allowed_tools)
+    tool_handler = ToolHandler(
+        healthlake_client,
+        read_only=read_only,
+        allowed_tools=allowed_tools,
+        allowed_datastores=allowed_datastores,
+    )
 
     @server.list_tools()
     async def handle_list_tools() -> List[Tool]:
@@ -647,6 +700,15 @@ def create_healthlake_server(
         """List available HealthLake datastores as discoverable resources."""
         try:
             response = await healthlake_client.list_datastores()
+            datastores = response.get('DatastorePropertiesList', [])
+
+            # Filter by allowed_datastores if configured
+            if allowed_datastores:
+                datastores = [
+                    ds for ds in datastores
+                    if ds.get('DatastoreId') in allowed_datastores
+                ]
+
             return [
                 Resource(
                     uri=AnyUrl(f'healthlake://datastore/{ds["DatastoreId"]}'),
@@ -654,7 +716,7 @@ def create_healthlake_server(
                     description=f'FHIR {ds["DatastoreTypeVersion"]} datastore\nCreated: {ds["CreatedAt"].strftime("%Y-%m-%d")}\nEndpoint: {ds["DatastoreEndpoint"]}\nID: {ds["DatastoreId"]}',
                     mimeType='application/json',
                 )
-                for ds in response.get('DatastorePropertiesList', [])
+                for ds in datastores
             ]
         except Exception as e:
             logger.error(f'Error listing datastore resources: {e}')
@@ -667,6 +729,11 @@ def create_healthlake_server(
         if not uri_str.startswith('healthlake://datastore/'):
             raise ValueError(f'Unknown resource URI: {uri_str}')
         datastore_id = uri_str.split('/')[-1]
+
+        # Check datastore access
+        if allowed_datastores and datastore_id not in allowed_datastores:
+            raise ValueError(f'Access to datastore {datastore_id} is not allowed')
+
         return json.dumps(
             await healthlake_client.get_datastore_details(datastore_id),
             indent=2,
@@ -678,6 +745,9 @@ def create_healthlake_server(
         """Handle tool calls using dispatch pattern."""
         try:
             return await tool_handler.handle_tool(name, arguments)
+        except DatastoreAccessError as e:
+            logger.warning(f'Datastore access denied in {name}: {e}')
+            return create_error_response(str(e), 'access_denied')
         except (InputValidationError, ValueError) as e:
             if 'read-only mode' in str(e):
                 logger.warning(f'Read-only mode violation attempt: {name}')
