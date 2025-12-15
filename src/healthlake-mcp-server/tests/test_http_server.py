@@ -22,6 +22,7 @@ from awslabs.healthlake_mcp_server.http_server import (
     MCPASGIApp,
     create_app,
     parse_args,
+    resolve_datastore_identifiers,
 )
 from awslabs.healthlake_mcp_server.server import ALL_TOOLS
 
@@ -474,4 +475,93 @@ class TestAllToolsConstant:
     def test_all_tools_count(self):
         """Test ALL_TOOLS has 11 tools."""
         assert len(ALL_TOOLS) == 11
+
+
+class TestResolveDatastoreIdentifiers:
+    """Test datastore identifier resolution (IDs and names)."""
+
+    @pytest.mark.asyncio
+    async def test_resolve_by_id(self):
+        """Test resolving datastores by ID."""
+        mock_datastores = {
+            'DatastorePropertiesList': [
+                {'DatastoreId': 'ds-12345', 'DatastoreName': 'MyDatastore'},
+                {'DatastoreId': 'ds-67890', 'DatastoreName': 'OtherDatastore'},
+            ]
+        }
+
+        with patch('awslabs.healthlake_mcp_server.http_server.HealthLakeClient') as mock_client_class:
+            mock_client = Mock()
+            mock_client.list_datastores = AsyncMock(return_value=mock_datastores)
+            mock_client_class.return_value = mock_client
+
+            result = await resolve_datastore_identifiers({'ds-12345'})
+            assert result == {'ds-12345'}
+
+    @pytest.mark.asyncio
+    async def test_resolve_by_name(self):
+        """Test resolving datastores by name."""
+        mock_datastores = {
+            'DatastorePropertiesList': [
+                {'DatastoreId': 'ds-12345', 'DatastoreName': 'MyDatastore'},
+                {'DatastoreId': 'ds-67890', 'DatastoreName': 'OtherDatastore'},
+            ]
+        }
+
+        with patch('awslabs.healthlake_mcp_server.http_server.HealthLakeClient') as mock_client_class:
+            mock_client = Mock()
+            mock_client.list_datastores = AsyncMock(return_value=mock_datastores)
+            mock_client_class.return_value = mock_client
+
+            result = await resolve_datastore_identifiers({'MyDatastore'})
+            assert result == {'ds-12345'}
+
+    @pytest.mark.asyncio
+    async def test_resolve_mixed_ids_and_names(self):
+        """Test resolving a mix of IDs and names."""
+        mock_datastores = {
+            'DatastorePropertiesList': [
+                {'DatastoreId': 'ds-12345', 'DatastoreName': 'MyDatastore'},
+                {'DatastoreId': 'ds-67890', 'DatastoreName': 'OtherDatastore'},
+            ]
+        }
+
+        with patch('awslabs.healthlake_mcp_server.http_server.HealthLakeClient') as mock_client_class:
+            mock_client = Mock()
+            mock_client.list_datastores = AsyncMock(return_value=mock_datastores)
+            mock_client_class.return_value = mock_client
+
+            result = await resolve_datastore_identifiers({'ds-12345', 'OtherDatastore'})
+            assert result == {'ds-12345', 'ds-67890'}
+
+    @pytest.mark.asyncio
+    async def test_resolve_unresolved_raises_error(self):
+        """Test that unresolved identifiers raise an error."""
+        mock_datastores = {
+            'DatastorePropertiesList': [
+                {'DatastoreId': 'ds-12345', 'DatastoreName': 'MyDatastore'},
+            ]
+        }
+
+        with patch('awslabs.healthlake_mcp_server.http_server.HealthLakeClient') as mock_client_class:
+            mock_client = Mock()
+            mock_client.list_datastores = AsyncMock(return_value=mock_datastores)
+            mock_client_class.return_value = mock_client
+
+            with pytest.raises(ValueError) as exc_info:
+                await resolve_datastore_identifiers({'NonExistent'})
+            assert 'NonExistent' in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_resolve_empty_datastores(self):
+        """Test resolution with no datastores available."""
+        mock_datastores = {'DatastorePropertiesList': []}
+
+        with patch('awslabs.healthlake_mcp_server.http_server.HealthLakeClient') as mock_client_class:
+            mock_client = Mock()
+            mock_client.list_datastores = AsyncMock(return_value=mock_datastores)
+            mock_client_class.return_value = mock_client
+
+            with pytest.raises(ValueError):
+                await resolve_datastore_identifiers({'ds-12345'})
 

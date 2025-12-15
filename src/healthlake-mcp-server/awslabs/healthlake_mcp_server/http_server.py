@@ -26,6 +26,7 @@ Key features:
 """
 
 import argparse
+import asyncio
 import contextlib
 import os
 import sys
@@ -40,6 +41,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .fhir_operations import HealthLakeClient
 from .server import ALL_TOOLS, READ_ONLY_TOOLS, create_healthlake_server
 
 
@@ -105,9 +107,68 @@ def parse_args():
         '--allowed-datastores',
         type=str,
         default=os.getenv('MCP_ALLOWED_DATASTORES', ''),
-        help='Comma-separated list of datastore IDs to allow access to',
+        help='Comma-separated list of datastore IDs or names to allow access to',
     )
     return parser.parse_args()
+
+
+async def resolve_datastore_identifiers(identifiers: set[str]) -> set[str]:
+    """Resolve datastore identifiers (IDs or names) to IDs.
+
+    Queries HealthLake to get all datastores and matches the provided
+    identifiers against both datastore IDs and names.
+
+    Args:
+        identifiers: Set of datastore IDs or names to resolve
+
+    Returns:
+        Set of resolved datastore IDs
+
+    Raises:
+        ValueError: If any identifier cannot be resolved
+    """
+    client = HealthLakeClient()
+    result = await client.list_datastores()
+
+    datastores = result.get('DatastorePropertiesList', [])
+
+    # Build mappings
+    id_to_name: dict[str, str] = {}
+    name_to_id: dict[str, str] = {}
+    for ds in datastores:
+        ds_id = ds.get('DatastoreId', '')
+        ds_name = ds.get('DatastoreName', '')
+        if ds_id:
+            id_to_name[ds_id] = ds_name
+            if ds_name:
+                name_to_id[ds_name] = ds_id
+
+    # Resolve identifiers
+    resolved_ids: set[str] = set()
+    unresolved: set[str] = set()
+
+    for identifier in identifiers:
+        if identifier in id_to_name:
+            # It's an ID
+            resolved_ids.add(identifier)
+            logger.debug(f'Resolved datastore ID: {identifier} ({id_to_name[identifier]})')
+        elif identifier in name_to_id:
+            # It's a name, resolve to ID
+            resolved_id = name_to_id[identifier]
+            resolved_ids.add(resolved_id)
+            logger.info(f'Resolved datastore name "{identifier}" to ID: {resolved_id}')
+        else:
+            unresolved.add(identifier)
+
+    if unresolved:
+        available = [f'{ds.get("DatastoreName", "unnamed")} ({ds.get("DatastoreId")})'
+                     for ds in datastores]
+        raise ValueError(
+            f'Could not resolve datastore identifiers: {sorted(unresolved)}. '
+            f'Available datastores: {available}'
+        )
+
+    return resolved_ids
 
 
 def create_app(
@@ -221,10 +282,20 @@ def main():
             sys.exit(1)
         allowed_tools = tools
 
-    # Parse allowed datastores
+    # Parse and resolve allowed datastores (can be IDs or names)
     allowed_datastores = None
     if args.allowed_datastores:
-        allowed_datastores = {d.strip() for d in args.allowed_datastores.split(',') if d.strip()}
+        identifiers = {d.strip() for d in args.allowed_datastores.split(',') if d.strip()}
+        try:
+            # Resolve names to IDs by querying HealthLake
+            allowed_datastores = asyncio.run(resolve_datastore_identifiers(identifiers))
+        except ValueError as e:
+            logger.error(str(e))
+            sys.exit(1)
+        except Exception as e:
+            logger.error(f'Failed to resolve datastore identifiers: {e}')
+            logger.warning('Falling back to using identifiers as-is (assuming they are IDs)')
+            allowed_datastores = identifiers
 
     # Security warning per spec
     if args.host == '0.0.0.0' and not allowed_origins:
